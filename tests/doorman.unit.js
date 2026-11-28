@@ -206,7 +206,12 @@ describe('Doorman', function () {
         constructed += 1;
       }
 
-      async start () { starts += 1; return this; }
+      async start () {
+        starts += 1;
+        const generation = starts;
+        this.triggers = { ping: { name: 'ping', value: () => generation } };
+        return this;
+      }
       async stop () { return this; }
     }
     const doorman = new Doorman({ http: false, local: false, plugins: [Counter] });
@@ -214,11 +219,13 @@ describe('Doorman', function () {
     const first = doorman.plugins.counter;
     assert.strictEqual(constructed, 1);
     assert.strictEqual(starts, 1);
+    assert.strictEqual(doorman.triggers.ping(), 1);
     await doorman.stop();
     await doorman.start();
     assert.strictEqual(constructed, 1);
     assert.strictEqual(starts, 2);
     assert.strictEqual(doorman.plugins.counter, first);
+    assert.strictEqual(doorman.triggers.ping(), 2);
     await doorman.stop();
   });
 

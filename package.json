@@ -58,7 +58,7 @@
   "homepage": "https://github.com/FabricLabs/doorman#readme",
   "dependencies": {
     "@discordjs/voice": "0.19.2",
-    "@fabric/core": "FabricLabs/fabric#feature/testnet5",
+    "@fabric/core": "FabricLabs/fabric#feature/types",
     "@fabric/discord": "FabricLabs/fabric-discord#feature/passport",
     "@fabric/http": "FabricLabs/fabric-http#feature/passport",
     "@fabric/hub": "FabricLabs/hub.fabric.pub#feature/passport",

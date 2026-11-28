@@ -184,7 +184,10 @@ describe('Scripts', function () {
     // An invalid typed answer gets the reason, and the step stays open.
     adapter.emit('message', { id: 'm2', actor: 'alice', target: 'dm1', object: '#nope', private: true });
     await until(() => adapter.whispers.length === 4);
-    assert.match(adapter.last(), /not one of the options/);
+    const refused = adapter.last();
+    assert.match(refused.text, /not one of the options/);
+    assert.strictEqual(refused.step, 'clips');
+    assert.deepStrictEqual(refused.input.options.map((option) => option.label), ['#clips', '#general']);
 
     // A stale press on an earlier step is refused.
     const stale = await scripts.answer(session.id, 'welcome', 'yes', { user: 'fake/users/alice' });

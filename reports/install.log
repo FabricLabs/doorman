@@ -1,8 +1,7 @@
 $ npm i
-npm warn deprecated @sapphire/shapeshift@4.0.0: Shapeshift was created when other validation libraries had significant limitations in performance and error reporting. Those advantages have diminished as libraries such as Zod have become faster and improved their error messages, while also gaining broader environment support, a larger community, and custom error printers.
 npm warn gitignore-fallback No .npmignore file found, using .gitignore for file exclusion. Consider creating a .npmignore file to explicitly control published files.
 
-added 935 packages, and audited 936 packages in 1m
+added 936 packages, and audited 937 packages in 3m
 
 185 packages are looking for funding
   run `npm fund` for details

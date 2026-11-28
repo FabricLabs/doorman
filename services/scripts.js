@@ -622,7 +622,7 @@ class Scripts extends Service {
     if (/^(restart|start over)$/i.test(text)) return this.restart(session.id);
     const result = await this.answer(session.id, session.step, text, { user: message.actor });
     if (!result.ok) {
-      await this._deliver(session, result.error).catch((error) => this.emit('error', `[SCRIPTS] reply: ${errorMessage(error)}`));
+      await this._deliver(session, this._validationReply(session, result)).catch((error) => this.emit('error', `[SCRIPTS] reply: ${errorMessage(error)}`));
     }
     return result;
   }
@@ -770,6 +770,25 @@ class Scripts extends Service {
 
   _public (session) {
     return { id: session.id, script: session.script, status: session.status, step: session.step };
+  }
+
+  /**
+   * A refused typed answer keeps the open step's controls, with the reason first.
+   * @param {Object} session
+   * @param {{ ok: boolean, error?: string, status?: string, step?: string }} result
+   * @returns {string|Object}
+   * @private
+   */
+  _validationReply (session, result) {
+    const reason = result && result.error ? result.error : 'That answer was not accepted.';
+    if (!session || !result || result.status !== 'active' || result.step !== session.step) return reason;
+    const definition = this.definition(session.script, session.version);
+    const step = definition && definition.steps && definition.steps[session.step];
+    if (!step || !step.input || step.input.type === 'none') return reason;
+    const options = (session.options && session.options[session.step]) || [];
+    const payload = this._payload(session, definition, session.step, step, options);
+    payload.text = `${reason}\n\n${payload.text}`;
+    return payload;
   }
 
   async _deliver (session, object) {

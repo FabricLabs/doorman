@@ -196,6 +196,40 @@ class Doorman extends Service {
     return this;
   }
 
+  /**
+   * Register a plugin's triggers and chat commands. `use()` calls this
+   * immediately; a restart calls it again after `start()` rebuilds them.
+   * @param {Object} handler
+   * @param {string} name
+   * @returns {void}
+   */
+  _bindPluginSurface (handler, name) {
+    if (!handler) return;
+    if (handler.triggers) {
+      Object.keys(handler.triggers).forEach((trigger) => {
+        this.register(Object.assign({
+          plugin: name
+        }, handler.triggers[trigger]));
+      });
+    }
+
+    // `chatCommands: { <name>: { description, options, handler, autocomplete } }`
+    // (`commands` is taken: @fabric/core Service keeps its own map there).
+    if (handler.chatCommands && typeof handler.chatCommands === 'object') {
+      for (const [command, spec] of Object.entries(handler.chatCommands)) {
+        if (!spec || typeof spec.handler !== 'function') continue;
+        try {
+          this.command(Object.assign({ name: command }, spec), spec.handler, {
+            autocomplete: spec.autocomplete,
+            plugin: name
+          });
+        } catch (error) {
+          this.emit('error', `[DOORMAN:PLUGIN:${name}] command /${command}: ${errorMessage(error)}`);
+        }
+      }
+    }
+  }
+
   register (handler) {
     if (!handler.name) return false;
     if (!handler.value) return false;
@@ -718,29 +752,8 @@ class Doorman extends Service {
         self.emit('error', `[DOORMAN:PLUGIN:${name}] start: ${errorMessage(error)}`);
       });
 
-      if (handler.triggers) {
-        Object.keys(handler.triggers).forEach(trigger => {
-          self.register(Object.assign({
-            plugin: name
-          }, handler.triggers[trigger]));
-        });
-      }
-
-      // `chatCommands: { <name>: { description, options, handler, autocomplete } }`
-      // (`commands` is taken: @fabric/core Service keeps its own map there).
-      if (handler.chatCommands && typeof handler.chatCommands === 'object') {
-        for (const [command, spec] of Object.entries(handler.chatCommands)) {
-          if (!spec || typeof spec.handler !== 'function') continue;
-          try {
-            self.command(Object.assign({ name: command }, spec), spec.handler, {
-              autocomplete: spec.autocomplete,
-              plugin: name
-            });
-          } catch (error) {
-            self.emit('error', `[DOORMAN:PLUGIN:${name}] command /${command}: ${errorMessage(error)}`);
-          }
-        }
-      }
+      // Synchronous on the first start: start() has already filled these.
+      self._bindPluginSurface(handler, name);
     } else {
       Object.keys(Handler).forEach(name => {
         const value = Handler[name];
@@ -862,7 +875,9 @@ class Doorman extends Service {
       // config.plugins from constructing another copy.
       restarted.add(name);
       if (stopped && plugin !== stopped) continue;
-      this._pluginStarts[name] = Promise.resolve().then(() => plugin.start()).catch((error) => {
+      this._pluginStarts[name] = Promise.resolve().then(() => plugin.start()).then(() => {
+        this._bindPluginSurface(plugin, name);
+      }).catch((error) => {
         this.emit('error', `[DOORMAN:PLUGIN:${name}] start: ${errorMessage(error)}`);
       });
     }
