@@ -150,11 +150,20 @@ class Scripts extends Service {
 
   // ### Lifecycle
 
-  async start () {
-    await super.start();
+  /**
+   * Restore the store, seed, and sweep before the heartbeat observes state,
+   * so that snapshot is not staged as one replace.
+   * @returns {Promise<Scripts>}
+   */
+  async load () {
     await this._restore();
     if (this.settings.seed) await this.seed(this.settings.seed);
     await this.sweep();
+    return this;
+  }
+
+  async start () {
+    await super.start();
     if (this.settings.sweepMs > 0) {
       this._sweeper = setInterval(() => {
         this.sweep().catch((error) => this.emit('error', `[SCRIPTS] sweep: ${errorMessage(error)}`));
@@ -613,7 +622,7 @@ class Scripts extends Service {
     if (/^(restart|start over)$/i.test(text)) return this.restart(session.id);
     const result = await this.answer(session.id, session.step, text, { user: message.actor });
     if (!result.ok) {
-      await this._deliver(session, result.error).catch((error) => this.emit('error', `[SCRIPTS] reply: ${errorMessage(error)}`));
+      await this._deliver(session, this._validationReply(session, result)).catch((error) => this.emit('error', `[SCRIPTS] reply: ${errorMessage(error)}`));
     }
     return result;
   }
@@ -731,6 +740,8 @@ class Scripts extends Service {
         multiline: input.multiline === true
       }
     };
+    if (definition.panel === true) payload.panel = true;
+    return payload;
   }
 
   _scope (session, definition) {
@@ -761,9 +772,34 @@ class Scripts extends Service {
     return { id: session.id, script: session.script, status: session.status, step: session.step };
   }
 
+  /**
+   * A refused typed answer keeps the open step's controls, with the reason first.
+   * @param {Object} session
+   * @param {{ ok: boolean, error?: string, status?: string, step?: string }} result
+   * @returns {string|Object}
+   * @private
+   */
+  _validationReply (session, result) {
+    const reason = result && result.error ? result.error : 'That answer was not accepted.';
+    if (!session || !result || result.status !== 'active' || result.step !== session.step) return reason;
+    const definition = this.definition(session.script, session.version);
+    const step = definition && definition.steps && definition.steps[session.step];
+    if (!step || !step.input || step.input.type === 'none') return reason;
+    const options = (session.options && session.options[session.step]) || [];
+    const payload = this._payload(session, definition, session.step, step, options);
+    payload.text = `${reason}\n\n${payload.text}`;
+    return payload;
+  }
+
   async _deliver (session, object) {
-    if (this.host && typeof this.host.whisper === 'function') return this.host.whisper(session.user, object);
-    this.emit('whisper', { target: session.user, object });
+    const definition = this.definition(session.script, session.version);
+    let message = object;
+    if (definition && definition.panel === true) {
+      if (message && typeof message === 'object' && message.type === 'ScriptStep') message = Object.assign({}, message, { panel: true });
+      else if (typeof message === 'string') message = { type: 'PanelNote', session: session.id, text: message };
+    }
+    if (this.host && typeof this.host.whisper === 'function') return this.host.whisper(session.user, message);
+    this.emit('whisper', { target: session.user, object: message });
     return null;
   }
 

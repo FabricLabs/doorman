@@ -171,9 +171,18 @@ class Campaigns extends Service {
 
   // ### Lifecycle
 
+  /**
+   * Restore the store before the heartbeat observes state, so that snapshot
+   * is not staged as one replace.
+   * @returns {Promise<Campaigns>}
+   */
+  async load () {
+    await this._restore();
+    return this;
+  }
+
   async start () {
     await super.start();
-    await this._restore();
     this._running = true;
     this._schedule();
     return this;
@@ -322,6 +331,9 @@ class Campaigns extends Service {
     return this._serial(async () => {
       const campaign = this._get(id);
       if (!['draft', 'scheduled'].includes(campaign.status)) throw httpError(409, `This campaign is ${campaign.status}.`);
+      if (campaign.status === 'scheduled' && campaign.approved) {
+        throw httpError(409, 'This campaign is scheduled with a preview already. Cancel it and create a new campaign to preview a changed audience.');
+      }
       const { recipients, counts } = await this._audience(campaign, { approved: false });
       const at = new Date(this.now).toISOString();
       const token = crypto.randomBytes(4).toString('hex');
@@ -352,13 +364,12 @@ class Campaigns extends Service {
       const campaign = this._get(id);
       if (!['draft', 'scheduled'].includes(campaign.status)) throw httpError(409, `This campaign is ${campaign.status}.`);
       const approval = this.content.approvals[campaign.id];
+      let approved = null;
       if (preview != null && preview !== '') {
         if (!approval || approval.preview !== String(preview)) throw httpError(409, 'This preview is out of date. Preview the campaign again to see who it reaches now.');
-        campaign.approved = approval.preview;
+        approved = approval.preview;
       } else if (this.settings.requirePreview) {
         throw httpError(409, 'Preview this campaign and send it with that preview, so whoever sends sees exactly who it reaches.');
-      } else {
-        campaign.approved = null;
       }
       let at = this.now;
       if (sendAt != null && sendAt !== '') {
@@ -371,12 +382,23 @@ class Campaigns extends Service {
         if (!scripts || !scripts.definition(campaign.content.script)) throw httpError(400, `No such script: ${campaign.content.script}`);
       }
       this._checkCooldown(campaign, at);
-      const { counts } = await this._audience(campaign);
-      campaign.preview = Object.assign({ id: campaign.approved || null, at: new Date(this.now).toISOString() }, counts);
-      if (counts.over) {
-        await this._persist();
-        throw httpError(400, `This campaign would reach ${counts.reach} people; the limit is ${counts.limit}. Narrow it down first.`, { preview: Object.assign({}, campaign.preview) });
+      // A refused request must leave a scheduled campaign sending to whom it did.
+      const previous = campaign.approved;
+      campaign.approved = approved;
+      let counts;
+      try {
+        ({ counts } = await this._audience(campaign));
+      } catch (error) {
+        campaign.approved = previous;
+        throw error;
       }
+      const evaluated = Object.assign({ id: approved, at: new Date(this.now).toISOString() }, counts);
+      if (counts.over) {
+        campaign.approved = previous;
+        await this._persist();
+        throw httpError(400, `This campaign would reach ${counts.reach} people; the limit is ${counts.limit}. Narrow it down first.`, { preview: evaluated });
+      }
+      campaign.preview = evaluated;
       campaign.sendAt = new Date(at).toISOString();
       if (at > this.now) {
         campaign.status = 'scheduled';
@@ -588,7 +610,7 @@ class Campaigns extends Service {
    * @returns {Object|null}
    */
   campaign (id) {
-    const campaign = this.content.campaigns[id];
+    const campaign = this._find(id);
     if (!campaign) return null;
     return Object.assign(JSON.parse(JSON.stringify(campaign)), { stats: this._stats(campaign) });
   }
@@ -626,8 +648,14 @@ class Campaigns extends Service {
     if (typeof this._timer.unref === 'function') this._timer.unref();
   }
 
+  _find (id) {
+    const key = String(id == null ? '' : id);
+    if (!Campaign.CAMPAIGN_ID.test(key) || !Object.prototype.hasOwnProperty.call(this.content.campaigns, key)) return null;
+    return this.content.campaigns[key];
+  }
+
   _get (id) {
-    const campaign = this.content.campaigns[id];
+    const campaign = this._find(id);
     if (!campaign) throw httpError(404, 'No such campaign');
     return campaign;
   }
@@ -877,8 +905,8 @@ class Campaigns extends Service {
   }
 
   async _answer (campaignId, action, user) {
-    const campaign = this.content.campaigns[campaignId];
-    const delivery = campaign && user ? (this.content.deliveries[campaignId] || {})[user] : null;
+    const campaign = this._find(campaignId);
+    const delivery = campaign && user ? (this.content.deliveries[campaign.id] || {})[user] : null;
     if (!delivery || delivery.status !== 'sent') return { ok: false, error: INACTIVE };
     const now = new Date(this.now).toISOString();
 

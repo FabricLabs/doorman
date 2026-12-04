@@ -101,6 +101,12 @@ function normalizeCommand (definition) {
   return out;
 }
 
+function pluginConfigName (plugin) {
+  if (typeof plugin === 'string') return plugin;
+  if (plugin instanceof Function) return String(plugin.pluginName || plugin.name || '').toLowerCase();
+  return '';
+}
+
 function hasLifecycle (Handler) {
   return !!(Handler && Handler.prototype &&
     typeof Handler.prototype.start === 'function' &&
@@ -188,6 +194,40 @@ class Doorman extends Service {
     this.router.trust(this);
 
     return this;
+  }
+
+  /**
+   * Register a plugin's triggers and chat commands. `use()` calls this
+   * immediately; a restart calls it again after `start()` rebuilds them.
+   * @param {Object} handler
+   * @param {string} name
+   * @returns {void}
+   */
+  _bindPluginSurface (handler, name) {
+    if (!handler) return;
+    if (handler.triggers) {
+      Object.keys(handler.triggers).forEach((trigger) => {
+        this.register(Object.assign({
+          plugin: name
+        }, handler.triggers[trigger]));
+      });
+    }
+
+    // `chatCommands: { <name>: { description, options, handler, autocomplete } }`
+    // (`commands` is taken: @fabric/core Service keeps its own map there).
+    if (handler.chatCommands && typeof handler.chatCommands === 'object') {
+      for (const [command, spec] of Object.entries(handler.chatCommands)) {
+        if (!spec || typeof spec.handler !== 'function') continue;
+        try {
+          this.command(Object.assign({ name: command }, spec), spec.handler, {
+            autocomplete: spec.autocomplete,
+            plugin: name
+          });
+        } catch (error) {
+          this.emit('error', `[DOORMAN:PLUGIN:${name}] command /${command}: ${errorMessage(error)}`);
+        }
+      }
+    }
   }
 
   register (handler) {
@@ -493,12 +533,16 @@ class Doorman extends Service {
     });
 
     listen('user', function (user) {
-      self.emit('user', {
+      const event = {
         id: userId(user.id),
-        name: user.name,
-        online: user.online || false,
-        subscriptions: []
-      });
+        name: user.name
+      };
+      // A name-only update carries no `online`, so it leaves presence as it was.
+      if (user.nameOnly === true) event.nameOnly = true;
+      else event.online = user.online || false;
+      event.subscriptions = [];
+      if (Number.isFinite(Number(user.rank))) event.rank = Number(user.rank);
+      self.emit('user', event);
     });
 
     listen('channel', function (channel) {
@@ -676,6 +720,12 @@ class Doorman extends Service {
         }
       });
 
+      // A plugin that emits `error` with nobody listening would throw and take the host down.
+      handler.on('error', function (...parts) {
+        const detail = parts.map((part) => errorMessage(part)).filter(Boolean).join(' ');
+        self.emit('error', detail ? `[DOORMAN:PLUGIN:${name}] ${detail}` : `[DOORMAN:PLUGIN:${name}]`);
+      });
+
       handler.on('whisper', function (whisper) {
         const parts = String(whisper.target || '').split('/');
         const service = self.services[parts[0]];
@@ -688,31 +738,22 @@ class Doorman extends Service {
       self.plugins[name] = handler;
       handler.trust(self);
 
-      // Plugins start immediately; Doorman#start() awaits these so hosts know
-      // every plugin (and its Store) is ready once `start()` resolves.
-      self._pluginStarts[name] = Promise.resolve(handler.start()).catch((error) => {
-        self.emit('error', `[DOORMAN:PLUGIN:${name}] start: ${error && error.message ? error.message : error}`);
+      // Start now, not on a later turn: a synchronous start() fills triggers
+      // and chat commands before they are registered below. The promise still
+      // settles before Doorman#start() resolves, and a throw stays on this plugin.
+      self._pluginStarts[name] = new Promise((resolve) => {
+        try {
+          resolve(handler.start());
+        } catch (error) {
+          self.emit('error', `[DOORMAN:PLUGIN:${name}] start: ${errorMessage(error)}`);
+          resolve();
+        }
+      }).catch((error) => {
+        self.emit('error', `[DOORMAN:PLUGIN:${name}] start: ${errorMessage(error)}`);
       });
 
-      if (handler.triggers) {
-        Object.keys(handler.triggers).forEach(trigger => {
-          self.register(Object.assign({
-            plugin: name
-          }, handler.triggers[trigger]));
-        });
-      }
-
-      // `chatCommands: { <name>: { description, options, handler, autocomplete } }`
-      // (`commands` is taken: @fabric/core Service keeps its own map there).
-      if (handler.chatCommands && typeof handler.chatCommands === 'object') {
-        for (const [command, spec] of Object.entries(handler.chatCommands)) {
-          if (!spec || typeof spec.handler !== 'function') continue;
-          self.command(Object.assign({ name: command }, spec), spec.handler, {
-            autocomplete: spec.autocomplete,
-            plugin: name
-          });
-        }
-      }
+      // Synchronous on the first start: start() has already filled these.
+      self._bindPluginSurface(handler, name);
     } else {
       Object.keys(Handler).forEach(name => {
         const value = Handler[name];
@@ -822,8 +863,35 @@ class Doorman extends Service {
       this.config.services.forEach(service => this.enable(service));
     }
 
+    // `use()` starts a plugin once; the ones `stop()` stopped start again here.
+    // A name restarted here is not constructed again from `config.plugins`.
+    const restarted = new Set();
+    for (const entry of this._stoppedPlugins || []) {
+      const name = entry && typeof entry === 'object' ? entry.name : entry;
+      const stopped = entry && typeof entry === 'object' ? entry.plugin : null;
+      const plugin = this.plugins[name];
+      if (!plugin || typeof plugin.start !== 'function') continue;
+      // A replacement was already started by use(). Counting it here keeps
+      // config.plugins from constructing another copy.
+      restarted.add(name);
+      if (stopped && plugin !== stopped) continue;
+      this._pluginStarts[name] = Promise.resolve().then(async () => {
+        if (this.plugins[name] !== plugin) return;
+        await plugin.start();
+        if (this.plugins[name] !== plugin) return;
+        this._bindPluginSurface(plugin, name);
+      }).catch((error) => {
+        this.emit('error', `[DOORMAN:PLUGIN:${name}] start: ${errorMessage(error)}`);
+      });
+    }
+    this._stoppedPlugins = [];
+
     if (this.config.plugins && Array.isArray(this.config.plugins)) {
-      this.config.plugins.forEach(module => this.use(module));
+      this.config.plugins.forEach((module) => {
+        const name = pluginConfigName(module);
+        if (name && restarted.has(name)) return;
+        this.use(module);
+      });
     }
 
     if (this.config.triggers) {
@@ -876,9 +944,14 @@ class Doorman extends Service {
   }
 
   async stop () {
-    for (const plugin of Object.values(this.plugins)) {
+    this._stoppedPlugins = [];
+    for (const [name, plugin] of Object.entries(this.plugins)) {
       if (typeof plugin.stop !== 'function') continue;
+      if (this._pluginStarts && this._pluginStarts[name]) {
+        try { await this._pluginStarts[name]; } catch (_) { /* startup errors are already reported */ }
+      }
       try { await plugin.stop(); } catch (_) { /* best effort */ }
+      this._stoppedPlugins.push({ name, plugin });
     }
 
     for (const name of Object.keys(this.services)) {

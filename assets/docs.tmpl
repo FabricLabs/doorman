@@ -12,7 +12,38 @@
     <link type="text/css" rel="stylesheet" href="styles/jsdoc-default.css">
   </head>
   <body>
-    <div id="main"><h1 class="page-title"><?js= title ?></h1><?js= content ?></div>
+    <div id="main"><h1 class="page-title"><?js= title ?></h1>
+      <?js
+        var editFile = null;
+        var editDocs = typeof docs !== 'undefined' && docs ? docs : [];
+        var sourceTitle = typeof title === 'string' && title.indexOf('Source: ') === 0
+          ? title.slice('Source: '.length) : null;
+        // JSDoc source pages only carry rendered code. Find the original doclet by its display path.
+        if (sourceTitle) editDocs = this.find({});
+        var editBase = env.pwd.replace(/\\/g, '/').replace(/\/$/, '') + '/';
+        for (var editIndex = 0; editIndex < editDocs.length; editIndex++) {
+          var editDoc = editDocs[editIndex];
+          var editMeta = editDoc && editDoc.meta;
+          if (!editMeta || !editMeta.filename || editDoc.kind === 'source') continue;
+          if (sourceTitle && editMeta.shortpath !== sourceTitle) continue;
+          var editPath = (editMeta.path && editMeta.path !== 'null' ? editMeta.path + '/' : '') + editMeta.filename;
+          editPath = editPath.replace(/\\/g, '/');
+          if (editPath.indexOf(editBase) === 0) {
+            editFile = editPath.slice(editBase.length);
+          } else if (!/^(?:[A-Za-z]:)?\//.test(editPath)) {
+            editFile = editPath;
+          }
+          if (editFile) break;
+        }
+        var editHref = null;
+        if (editFile && env && env.conf && env.conf.source) {
+          var editRoot = String(env.conf.source).replace(/\/+$/, '').replace(/\.git$/, '');
+          var editBranch = env.conf.branch || 'master';
+          editHref = editRoot + '/edit/' + editBranch + '/' + editFile;
+        }
+      ?>
+      <?js if (editHref) { ?><p><a href="<?js= editHref ?>">Edit this page</a></p><?js } ?>
+<?js= content ?></div>
     <nav><?js= this.nav ?></nav>
     <br class="clear" />
     <footer><a href="<?js= env.conf.source ?>">git://</a><?js if (env.conf.chat) { ?> &middot; <a href="<?js= env.conf.chat ?>">Community</a><?js } ?></footer>

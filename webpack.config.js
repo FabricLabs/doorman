@@ -81,7 +81,9 @@ module.exports = (env, argv) => {
       ]
     },
     resolve: {
-      extensions: ['.js', '.jsx'],
+      // `.json` matches Node: @fabric/core contracts require extensionless
+      // settings (`../settings/test` → settings/test.json).
+      extensions: ['.js', '.jsx', '.json'],
       conditionNames: ['require', 'browser', 'default'],
       fullySpecified: false,
       modules: [nodeModules, ...linkedFabricResolvePaths(), 'node_modules'],
