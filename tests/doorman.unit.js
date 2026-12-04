@@ -281,6 +281,50 @@ describe('Doorman', function () {
     await doorman.stop();
   });
 
+  for (const timing of ['before', 'during']) {
+    it(`preserves replacement handlers when a plugin is replaced ${timing} its queued restart`, async function () {
+      let restartStarted;
+      let finishRestart;
+      const started = new Promise((resolve) => { restartStarted = resolve; });
+      const pending = new Promise((resolve) => { finishRestart = resolve; });
+      let starts = 0;
+
+      class Counter extends Plugin {
+        start () {
+          starts += 1;
+          this.triggers = { ping: { name: 'ping', value: () => 'original' } };
+          if (starts > 1) {
+            restartStarted();
+            return pending;
+          }
+        }
+        async stop () { return this; }
+      }
+
+      class Replacement extends Plugin {
+        static pluginName = 'counter';
+
+        start () {
+          this.triggers = { ping: { name: 'ping', value: () => 'replacement' } };
+        }
+      }
+
+      const doorman = new Doorman({ http: false, local: false });
+      doorman.use(Counter);
+      await doorman.stop();
+
+      const restarting = doorman.start();
+      if (timing === 'during') await started;
+      doorman.use(Replacement);
+      finishRestart();
+      await restarting;
+
+      assert.strictEqual(starts, timing === 'before' ? 1 : 2);
+      assert.strictEqual(doorman.triggers.ping(), 'replacement');
+      await doorman.stop();
+    });
+  }
+
   it('waits for a plugin to finish starting before it stops it', async function () {
     const order = [];
     class Slow extends Plugin {

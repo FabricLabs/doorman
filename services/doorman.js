@@ -875,7 +875,10 @@ class Doorman extends Service {
       // config.plugins from constructing another copy.
       restarted.add(name);
       if (stopped && plugin !== stopped) continue;
-      this._pluginStarts[name] = Promise.resolve().then(() => plugin.start()).then(() => {
+      this._pluginStarts[name] = Promise.resolve().then(async () => {
+        if (this.plugins[name] !== plugin) return;
+        await plugin.start();
+        if (this.plugins[name] !== plugin) return;
         this._bindPluginSurface(plugin, name);
       }).catch((error) => {
         this.emit('error', `[DOORMAN:PLUGIN:${name}] start: ${errorMessage(error)}`);
