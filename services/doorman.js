@@ -480,7 +480,13 @@ class Doorman extends Service {
     this._broadcastConsole({ kind, service, count, total: content.counts[kind] });
   }
 
+  /**
+   * Tell console clients about one event. A host that embeds Doorman with
+   * `http: false` listens for `console` and forwards it itself.
+   * @private
+   */
   _broadcastConsole (object) {
+    this.emit('console', object);
     if (!this.http || typeof this.http.broadcast !== 'function') return;
     try {
       const Message = require('@fabric/core/types/message');
@@ -489,6 +495,18 @@ class Doorman extends Service {
     } catch (error) {
       this.scribe.log('[CONSOLE]', 'broadcast failed:', errorMessage(error));
     }
+  }
+
+  /**
+   * Report an adapter failure and remember it until the adapter is ready.
+   * The text stays out of {@link Doorman#status}, which anyone may read.
+   * @private
+   */
+  _serviceError (name, error, phase = null) {
+    const text = errorMessage(error);
+    const meta = this._state.content.services[name] = this._state.content.services[name] || { counts: {} };
+    meta.error = text;
+    this.emit('error', `[DOORMAN:${name.toUpperCase()}] ${phase ? `${phase}: ` : ''}${text}`);
   }
 
   /**
@@ -650,13 +668,18 @@ class Doorman extends Service {
       const meta = self._state.content.services[name] = self._state.content.services[name] || { counts: {} };
       meta.ready = true;
       meta.readyAt = new Date().toISOString();
+      meta.error = null;
       self.emit('service', { name });
       self._broadcastConsole({ kind: 'service', service: name, ready: true });
       self._syncCommands(name);
     });
 
     listen('error', function (error) {
-      self.emit('error', `[DOORMAN:${name.toUpperCase()}] ${error && error.message ? error.message : error}`);
+      self._serviceError(name, error);
+    });
+
+    listen('warning', function (warning) {
+      self.emit('warning', `[DOORMAN:${name.toUpperCase()}] ${errorMessage(warning)}`);
     });
 
     this.services[name] = service;
@@ -665,14 +688,15 @@ class Doorman extends Service {
     // Readiness belongs to this adapter instance; it reports `ready` itself.
     meta.ready = false;
     meta.readyAt = null;
+    meta.error = null;
 
     if (typeof service.connect === 'function') {
       Promise.resolve(service.connect()).catch((error) => {
-        self.emit('error', `[DOORMAN:${name.toUpperCase()}] connect: ${error && error.message ? error.message : error}`);
+        self._serviceError(name, error, 'connect');
       });
     } else if (typeof service.start === 'function') {
       Promise.resolve(service.start()).catch((error) => {
-        self.emit('error', `[DOORMAN:${name.toUpperCase()}] start: ${error && error.message ? error.message : error}`);
+        self._serviceError(name, error, 'start');
       });
     }
 
@@ -893,12 +917,8 @@ class Doorman extends Service {
 
     if (this.config.triggers) {
       Object.keys(this.config.triggers).forEach(name => {
-        const route = {
-          name: this.config.trigger + name,
-          value: this.config.triggers[name]
-        };
-
-        this.router.use(route);
+        // The router looks names up without the trigger character.
+        this.register({ name, value: this.config.triggers[name] });
       });
     }
 

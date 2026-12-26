@@ -359,3 +359,5 @@ class DoormanInterface extends React.Component {
 }
 
 module.exports = DoormanInterface;
+module.exports.ReportView = ReportView;
+module.exports.parseGenericContent = parseGenericContent;
