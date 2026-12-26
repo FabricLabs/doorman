@@ -44,6 +44,9 @@ class Matrix extends Service {
       case 'PREPARED':
         this.ready();
         break;
+      case 'ERROR':
+        this.error('sync:', (data && data.error) || 'could not reach the homeserver');
+        break;
     }
   }
 
@@ -70,7 +73,7 @@ class Matrix extends Service {
       this.connection.on('error', (error) => this.emit('error', error));
       this.connection.on('sync', this.sync.bind(this));
 
-      this.connection.startClient();
+      Promise.resolve(this.connection.startClient()).catch((error) => this.error('connect:', error));
     }
 
     if (this.config.debug) {

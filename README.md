@@ -15,6 +15,42 @@ projects and events using [a robust-plugin API](#plugins).
 3. Run `npm install`
 4. Run `npm start`
 
+Or run `npm run desktop` and set everything up in a window: see
+[Desktop App](#desktop-app).
+
+## Desktop App
+`npm run desktop` opens an app for managing one bot. A short setup asks for its
+name, the platforms it chats on, and the [network services](#network-services)
+it offers. After that its pages cover platforms, commands, [scripts](#scripts-managed-dm-conversations),
+[campaigns](#campaigns-reaching-groups-of-members-by-dm), network services,
+plugins, settings, and a log. Saving a change restarts the bot. Closing the
+window leaves the bot running; quit from the tray or menu bar icon to stop it.
+
+`npm run manage` serves the same pages without the app, for a server. It prints
+the address and where the admin token is. The pages are only on `127.0.0.1`; use
+an SSH tunnel to reach them from another computer.
+
+| | |
+|---|---|
+| Data | Desktop: `Doorman/bot` in the system's application data folder. `npm run manage`: `~/.fabric/doorman`. `DOORMAN_HOME` changes either. |
+| Port | 4445, or `DOORMAN_PORT`. The app uses a free port when it is taken. |
+| Tokens | Sealed with the operating system's key store by the app; a file only your account can read otherwise. The pages never show them. |
+| Plugins | `.js` files in the data folder's `plugins/`, each exporting a class that extends `EventEmitter`. Turn them on under Plugins. |
+
+This does not read `config/index.json`, and `npm start` works as before.
+
+### Network Services
+Services on the Fabric network that the bot offers in chat, from the catalog in
+`@fabric/hub/functions/networkServices`:
+
+- **Sensemaker** answers `/ask` and `!ask <question>` with an AI agent. Only
+  the question is sent, not who asked or other messages.
+- **Fabric Hub** answers `/hub` and `!hub` with that Hub's status.
+
+A Hub can suggest addresses for them at `GET /services/network`. In your own
+bot, load `services/network` as a plugin with
+`network: { sensemaker: { enable: true, origin, agent, token }, hub: { enable: true, origin } }`.
+
 ## Services
 Doorman comes pre-configured with support for multiple chat platforms, including
 [Slack][slack], [Discord][discord], and [Matrix][matrix].  Adding support for
@@ -434,6 +470,12 @@ For example, a `user` event might emit the following object:
 ```
 
 ### Users (the `user` event)
+`{ id, name, online, subscriptions, rank? }`. `rank` says how authoritative
+`name` is (a higher rank should not be covered by a lower one). An update that
+only names someone (e.g. the Discord adapter's home-server name, fetched after
+the member cache missed) has `nameOnly: true` and no `online`: it leaves
+presence as it was.
+
 ### Channels (the `channel` event)
 ### Messages (the `message` event)
 ### State Management (the `patch` event)

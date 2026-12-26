@@ -87,6 +87,22 @@ describe('Doorman', function () {
     await doorman.stop();
   });
 
+  it('passes a name-only user update on without an online flag', async function () {
+    const doorman = new Doorman({ http: false, local: false });
+    const adapter = new FakeAdapter();
+    const users = [];
+    doorman.on('user', (e) => users.push(e));
+    await doorman.start();
+    doorman.enable('fake', adapter);
+    adapter.emit('user', { id: 'alice', name: 'alice', rank: 0 });
+    adapter.emit('user', { id: 'alice', name: 'Alice', rank: 40, nameOnly: true });
+    adapter.emit('user', { id: 'alice', name: 'Alice', online: true });
+    assert.deepStrictEqual(users[0], { id: 'fake/users/alice', name: 'alice', online: false, subscriptions: [], rank: 0 });
+    assert.deepStrictEqual(users[1], { id: 'fake/users/alice', name: 'Alice', nameOnly: true, subscriptions: [], rank: 40 });
+    assert.strictEqual(users[2].online, true);
+    await doorman.stop();
+  });
+
   it('keeps a Service-based plugin prototype chain and aggregates report()', async function () {
     const doorman = new Doorman({ http: false, local: false });
     const adapter = new FakeAdapter();
@@ -178,6 +194,183 @@ describe('Doorman', function () {
     assert.strictEqual(errors.length, 1);
     assert.ok(errors[0].includes('fake/channels/news'));
     assert.ok(errors[0].includes('Missing Permissions'));
+    await doorman.stop();
+  });
+
+  it('restarts a configured plugin instead of constructing a second one', async function () {
+    let starts = 0;
+    let constructed = 0;
+    class Counter extends Plugin {
+      constructor (settings) {
+        super(settings);
+        constructed += 1;
+      }
+
+      async start () {
+        starts += 1;
+        const generation = starts;
+        this.triggers = { ping: { name: 'ping', value: () => generation } };
+        return this;
+      }
+      async stop () { return this; }
+    }
+    const doorman = new Doorman({ http: false, local: false, plugins: [Counter] });
+    await doorman.start();
+    const first = doorman.plugins.counter;
+    assert.strictEqual(constructed, 1);
+    assert.strictEqual(starts, 1);
+    assert.strictEqual(doorman.triggers.ping(), 1);
+    await doorman.stop();
+    await doorman.start();
+    assert.strictEqual(constructed, 1);
+    assert.strictEqual(starts, 2);
+    assert.strictEqual(doorman.plugins.counter, first);
+    assert.strictEqual(doorman.triggers.ping(), 2);
+    await doorman.stop();
+  });
+
+  it('keeps starting later plugins when one start throws', async function () {
+    class Boom extends Plugin {
+      start () { throw new Error('boom'); }
+    }
+    class Later extends Plugin {
+      constructor (settings) {
+        super(settings);
+        this.started = false;
+      }
+
+      async start () { this.started = true; return this; }
+    }
+    const doorman = new Doorman({ http: false, local: false, plugins: [Boom, Later] });
+    const errors = [];
+    doorman.on('error', (error) => errors.push(String(error)));
+    await doorman.start();
+    assert.strictEqual(doorman.plugins.later.started, true);
+    assert.ok(errors.some((error) => error.includes('boom')));
+    await doorman.stop();
+  });
+
+  it('registers triggers a plugin creates during start', async function () {
+    class Late extends Plugin {
+      start () {
+        this.triggers = { late: { name: 'late', value: () => 'late' } };
+        return this;
+      }
+    }
+    const doorman = new Doorman({ http: false, local: false });
+    doorman.use(Late, { name: 'late' });
+    assert.ok(doorman.triggers.late);
+    await doorman.stop();
+  });
+
+  it('does not start a plugin that replaced a stopped one', async function () {
+    let starts = 0;
+    class Counter extends Plugin {
+      async start () { starts += 1; return this; }
+      async stop () { return this; }
+    }
+    const doorman = new Doorman({ http: false, local: false });
+    doorman.use(Counter, { name: 'counter' });
+    await doorman.stop();
+    const replacement = new Counter();
+    doorman.plugins.counter = replacement;
+    const afterReplace = starts;
+    await doorman.start();
+    assert.strictEqual(doorman.plugins.counter, replacement);
+    assert.strictEqual(starts, afterReplace);
+    await doorman.stop();
+  });
+
+  for (const timing of ['before', 'during']) {
+    it(`preserves replacement handlers when a plugin is replaced ${timing} its queued restart`, async function () {
+      let restartStarted;
+      let finishRestart;
+      const started = new Promise((resolve) => { restartStarted = resolve; });
+      const pending = new Promise((resolve) => { finishRestart = resolve; });
+      let starts = 0;
+
+      class Counter extends Plugin {
+        start () {
+          starts += 1;
+          this.triggers = { ping: { name: 'ping', value: () => 'original' } };
+          if (starts > 1) {
+            restartStarted();
+            return pending;
+          }
+        }
+        async stop () { return this; }
+      }
+
+      class Replacement extends Plugin {
+        static pluginName = 'counter';
+
+        start () {
+          this.triggers = { ping: { name: 'ping', value: () => 'replacement' } };
+        }
+      }
+
+      const doorman = new Doorman({ http: false, local: false });
+      doorman.use(Counter);
+      await doorman.stop();
+
+      const restarting = doorman.start();
+      if (timing === 'during') await started;
+      doorman.use(Replacement);
+      finishRestart();
+      await restarting;
+
+      assert.strictEqual(starts, timing === 'before' ? 1 : 2);
+      assert.strictEqual(doorman.triggers.ping(), 'replacement');
+      await doorman.stop();
+    });
+  }
+
+  it('waits for a plugin to finish starting before it stops it', async function () {
+    const order = [];
+    class Slow extends Plugin {
+      start () {
+        return new Promise((resolve) => {
+          setImmediate(() => {
+            order.push('start');
+            resolve(this);
+          });
+        });
+      }
+
+      async stop () { order.push('stop'); }
+    }
+    const doorman = new Doorman({ http: false, local: false });
+    doorman.use(Slow, { name: 'slow' });
+    await doorman.stop();
+    assert.deepStrictEqual(order, ['start', 'stop']);
+  });
+
+  it('starts its plugins again after a stop', async function () {
+    let starts = 0;
+    class Counter extends Plugin {
+      async start () { starts += 1; return this; }
+      async stop () { return this; }
+    }
+    const doorman = new Doorman({ http: false, local: false });
+    doorman.use(Counter, { name: 'counter' });
+    await doorman.start();
+    await doorman.stop();
+    await doorman.start();
+    assert.strictEqual(starts, 2);
+    await doorman.stop();
+  });
+
+  it('reports a plugin error instead of crashing the host', async function () {
+    class Failing extends Plugin {}
+    const doorman = new Doorman({ http: false, local: false });
+    const errors = [];
+    doorman.on('error', (...parts) => errors.push(parts.join(' ')));
+    await doorman.start();
+    doorman.use(Failing, { name: 'failing' });
+    doorman.plugins.failing.emit('error', 'save failed');
+    assert.strictEqual(errors.length, 1);
+    assert.ok(errors[0].includes('[DOORMAN:PLUGIN:failing]'));
+    assert.ok(errors[0].includes('save failed'));
     await doorman.stop();
   });
 

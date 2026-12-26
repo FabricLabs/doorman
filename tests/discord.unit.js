@@ -23,6 +23,15 @@ describe('Discord', function () {
     assert(Discord instanceof Function);
   });
 
+  it('posts plugin text without pinging anyone', async function () {
+    const client = new FakeFabricDiscord();
+    const adapter = new Discord({ client, replies: true });
+    await adapter.send('c1', 'hi @everyone <@&123>');
+    await adapter.send('c1', { content: 'hi', allowedMentions: { parse: ['everyone'] } });
+    assert.deepStrictEqual(client.posted[0], { channel: 'c1', message: { content: 'hi @everyone <@&123>', allowedMentions: { parse: [] } } });
+    assert.deepStrictEqual(client.posted[1].message.allowedMentions, { parse: [] });
+  });
+
   it('attaches to an existing @fabric/discord client and maps events', async function () {
     const client = new FakeFabricDiscord();
     const adapter = new Discord({ client });
@@ -52,7 +61,7 @@ describe('Discord', function () {
       object: { id: 'm1', content: 'hello' },
       target: { id: 'y', ref: 'c1' }
     });
-    assert.deepStrictEqual(events.user[0], { id: 'u1', name: 'alice', online: true });
+    assert.deepStrictEqual(events.user[0], { id: 'u1', name: 'alice', rank: 0, online: true });
     assert.deepStrictEqual(events.message[0], { id: 'm1', actor: 'u1', target: 'c1', object: 'hello' });
 
     await adapter.send('c1', 'nope');
@@ -61,6 +70,105 @@ describe('Discord', function () {
     await adapter.disconnect();
     client.emit('voice', { guildId: 'g', userId: 'u3', oldChannelId: null, newChannelId: 'c1' });
     assert.strictEqual(events.join.length, 1);
+  });
+
+  it('fetches the home member when its name is not cached and announces it after the cached name', async function () {
+    const client = new FakeFabricDiscord();
+    const map = (entries) => new Map(entries);
+    const fetched = [];
+    const home = { id: 'home', members: { cache: map([]), fetch: async (id) => { fetched.push(id); return { nickname: 'HomeNick', user: { username: 'alice' } }; } } };
+    const other = { id: 'g2', members: { cache: map([['u1', { nickname: 'OtherNick', user: { username: 'alice' } }]]) } };
+    client.client = { guilds: { cache: map([['home', home], ['g2', other]]) }, users: { cache: map([]) } };
+    const adapter = new Discord({ client, guildId: 'home' });
+    const users = [];
+    adapter.on('user', (e) => users.push(e));
+    await adapter.connect();
+    const say = () => client.emit('activity', { type: 'DiscordMessage', actor: { username: 'alice', ref: 'u1' }, object: { id: 'm', content: 'hi' }, target: { ref: 'c1' } });
+    say();
+    assert.deepStrictEqual(users[0], { id: 'u1', name: 'OtherNick', rank: 20, online: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(users[1], { id: 'u1', name: 'HomeNick', rank: 40, nameOnly: true }, 'the refresh names; it does not set presence');
+    say();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(fetched, ['u1'], 'one fetch per user per window');
+    await adapter.disconnect();
+  });
+
+  it('fetches the home member after a voice join without repeating presence', async function () {
+    const client = new FakeFabricDiscord();
+    const home = { id: 'home', members: { cache: new Map(), fetch: async () => ({ nickname: 'HomeNick', user: { username: 'alice' } }) } };
+    client.client = { guilds: { cache: new Map([['home', home]]) }, users: { cache: new Map([['u1', { username: 'alice' }]]) } };
+    const adapter = new Discord({ client, guildId: 'home' });
+    const events = [];
+    adapter.on('user', (e) => events.push(['user', e]));
+    adapter.on('presence', (e) => events.push(['presence', e]));
+    await adapter.connect();
+    client.emit('voice', { guildId: 'home', userId: 'u1', oldChannelId: null, newChannelId: 'c1' });
+    client.emit('voice', { guildId: 'home', userId: 'u1', oldChannelId: 'c1', newChannelId: null });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(events.map(([name, e]) => [name, e.name || e.status]), [
+      ['user', 'alice'],
+      ['presence', 'online'],
+      ['presence', 'offline'],
+      ['user', 'HomeNick']
+    ]);
+    assert.strictEqual('online' in events[3][1], false);
+    await adapter.disconnect();
+  });
+
+  it('does not throttle the home fetch while the home guild is not cached', async function () {
+    const client = new FakeFabricDiscord();
+    const fetched = [];
+    const home = { id: 'home', members: { cache: new Map(), fetch: async (id) => { fetched.push(id); return { nickname: 'HomeNick', user: { username: 'alice' } }; } } };
+    const guilds = new Map();
+    client.client = { guilds: { cache: guilds }, users: { cache: new Map() } };
+    const adapter = new Discord({ client, guildId: 'home' });
+    const users = [];
+    adapter.on('user', (e) => users.push(e));
+    await adapter.connect();
+    const say = () => client.emit('activity', { type: 'DiscordMessage', actor: { username: 'alice', ref: 'u1' }, object: { id: 'm', content: 'hi' }, target: { ref: 'c1' } });
+    say();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(fetched, []);
+    guilds.set('home', home);
+    say();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(fetched, ['u1'], 'the first attempt that could fetch is not throttled');
+    assert.deepStrictEqual(users[users.length - 1], { id: 'u1', name: 'HomeNick', rank: 40, nameOnly: true });
+    await adapter.disconnect();
+  });
+
+  it('drops a home fetch that returns after disconnect, even after reconnecting', async function () {
+    const client = new FakeFabricDiscord();
+    const pending = [];
+    const home = { id: 'home', members: { cache: new Map(), fetch: () => new Promise((resolve) => pending.push(resolve)) } };
+    client.client = { guilds: { cache: new Map([['home', home]]) }, users: { cache: new Map() } };
+    const adapter = new Discord({ client, guildId: 'home' });
+    const users = [];
+    adapter.on('user', (e) => users.push(e));
+    await adapter.connect();
+    const say = () => client.emit('activity', { type: 'DiscordMessage', actor: { username: 'alice', ref: 'u1' }, object: { id: 'm', content: 'hi' }, target: { ref: 'c1' } });
+    say();
+    assert.strictEqual(pending.length, 1);
+    await adapter.disconnect();
+    await adapter.connect();
+    pending[0]({ nickname: 'Stale', user: { username: 'alice' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.strictEqual(users.some((e) => e.name === 'Stale'), false);
+    say();
+    assert.strictEqual(pending.length, 2, 'the dropped fetch does not throttle the next connection');
+    pending[1]({ nickname: 'Fresh', user: { username: 'alice' } });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual(users[users.length - 1], { id: 'u1', name: 'Fresh', rank: 40, nameOnly: true });
+    await adapter.disconnect();
+  });
+
+  it('ranks a stored catalog name as global only when it is a confirmed globalName', function () {
+    const client = new FakeFabricDiscord();
+    client._state = { content: { users: { u1: { username: 'alice', displayName: 'SomeGuildNick' }, u2: { username: 'bob', displayName: 'Bobby', globalName: 'Bobby' } } } };
+    const adapter = new Discord({ client });
+    assert.deepStrictEqual(adapter.bestName('u1'), { name: 'alice', rank: 0 });
+    assert.deepStrictEqual(adapter.bestName('u2'), { name: 'Bobby', rank: 10 });
   });
 
   it('flags direct messages as private', async function () {
@@ -284,6 +392,31 @@ describe('Discord', function () {
         await adapter.disconnect();
       });
     });
+
+    it('tells a panel why an answer was refused', async function () {
+      const client = new FakeFabricDiscord();
+      client.client = rawClient();
+      const adapter = new Discord({ client, whispers: true });
+      const answers = [];
+      adapter.on('answer', (answer) => answers.push(answer));
+      await adapter.connect();
+      await adapter.whisper('u1', step({ type: 'confirm' }, { panel: true }));
+      const refused = press(`doorman:${SESSION}:pick:v:yes`);
+      client.client.emit('interactionCreate', refused);
+      await new Promise((resolve) => setImmediate(resolve));
+      await answers[0].respond({ ok: false, error: 'Pick one of the choices.' });
+      assert.deepStrictEqual(refused.calls[1], ['followUp', {
+        content: 'Pick one of the choices.',
+        flags: 64,
+        allowedMentions: { parse: [] }
+      }]);
+      const accepted = press(`doorman:${SESSION}:pick:v:yes`);
+      client.client.emit('interactionCreate', accepted);
+      await new Promise((resolve) => setImmediate(resolve));
+      await answers[1].respond({ ok: true, label: 'Yes' });
+      assert.deepStrictEqual(accepted.calls, [['deferUpdate']]);
+      await adapter.disconnect();
+    });
   });
 
   describe('commands', function () {
@@ -404,6 +537,28 @@ describe('Discord', function () {
       assert.deepStrictEqual(foreign.calls, []);
       await adapter.disconnect();
     });
+  });
+
+  it('rewrites one panel DM instead of sending a message per step', async function () {
+    const sent = [];
+    const message = {
+      id: 'panel',
+      edit: async (payload) => { sent.push({ edit: payload }); return message; }
+    };
+    const adapter = new Discord({
+      whispers: true,
+      client: {
+        sendDirect: async (userId, payload) => { sent.push({ userId, send: payload }); return message; }
+      }
+    });
+    const step = { type: 'ScriptStep', session: 'abc', step: 'welcome', panel: true, text: 'Welcome', input: { type: 'confirm' } };
+    await adapter.whisper('1', step);
+    await adapter.whisper('1', Object.assign({}, step, { step: 'features', text: 'Features' }));
+    await adapter.whisper('1', { type: 'PanelNote', session: 'abc', text: 'Saved.' });
+    assert.strictEqual(sent.filter((entry) => entry.send).length, 1);
+    assert.strictEqual(sent.filter((entry) => entry.edit).length, 2);
+    assert.strictEqual(sent[2].edit.content, 'Saved.');
+    assert.deepStrictEqual(sent[2].edit.components, []);
   });
 
   it('stays idle without a token or client', async function () {

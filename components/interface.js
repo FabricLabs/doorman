@@ -44,6 +44,18 @@ class Interface extends Actor {
     #doorman { padding: 2em 0; }
     .doorman-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
     .doorman-report pre { margin: 0; white-space: pre-wrap; word-break: break-word; }
+    .ui.form textarea.doorman-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+    .doorman-top-panel { position: sticky !important; top: 0; z-index: 10; }
+    .doorman-top-row, .doorman-page-head { display: flex; align-items: flex-start; gap: 0.75em; flex-wrap: wrap; margin-bottom: 1em; }
+    .doorman-top-row { align-items: center; }
+    .doorman-page-head { justify-content: space-between; }
+    .doorman-spacer { flex: 1; }
+    .doorman-name { font-size: 1.2em; overflow-wrap: anywhere; }
+    .doorman-help { color: #666; font-size: 0.92em; margin-top: 0.25em; }
+    .doorman-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .doorman-choice { margin-bottom: 1.5em; }
+    .doorman-recipients { max-height: 18em; overflow: auto; margin: 1em 0; padding: 0.75em; border: 1px solid #ddd; border-radius: 4px; }
+    .doorman-page h3.ui.header:not(:first-child), .doorman-section { margin-top: 1.5em; }
   </style>
 </head>
 <body>

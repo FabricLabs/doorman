@@ -38,10 +38,22 @@ class Slack extends Service {
       this.connection.on('presence_change', this._handlePresenceChange.bind(this));
       this.connection.on('member_joined_channel', this._handleChannelJoin.bind(this));
       this.connection.on('member_left_channel', this._handleChannelPart.bind(this));
-      this.connection.start({
+      // A bad token or an outage rejects here; unhandled, it would take the process down.
+      Promise.resolve(this.connection.start({
         batch_presence_aware: true
-      });
+      })).catch((error) => this.error('connect:', error));
     }
+  }
+
+  async disconnect () {
+    if (!this.connection) return this;
+    const connection = this.connection;
+    this.connection = null;
+    connection.removeAllListeners();
+    // Closing while still connecting rejects or emits; neither matters any more.
+    connection.on('error', () => {});
+    try { await connection.disconnect(); } catch (_) { /* never connected */ }
+    return this;
   }
 
   async handler (message) {
@@ -70,7 +82,8 @@ class Slack extends Service {
   }
 
   async send (channel, message) {
-    this.connection.sendMessage(message, channel);
+    if (!this.connection) return this.error(`Attempted to send message, but no connection.  Target: ${channel}`);
+    await this.connection.sendMessage(message, channel);
   }
 
   async join (channel) {
